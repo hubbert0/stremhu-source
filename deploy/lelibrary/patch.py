@@ -24,6 +24,18 @@ def replace_once(text: str, old: str, new: str, count: int = 1) -> str:
     return text.replace(old, new)
 
 
+def replace_all(text: str, old: str, new: str) -> str:
+    """Minden előfordulást cserél; legalább egynek lennie kell.
+
+    A LeLibrary időnként új beállítóoldalt kap ugyanilyen alapértékekkel
+    (pl. a 6.2.9-ben a Quick Setup is kapott mainMetadata kapcsolót), ezért
+    itt nem egy pontos darabszámot várunk.
+    """
+    if old not in text:
+        sys.exit(f"Nem illeszkedik (0 találat): {old!r}")
+    return text.replace(old, new)
+
+
 def main() -> None:
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".")
     path = root / TARGET
@@ -35,8 +47,8 @@ def main() -> None:
             "  { id: 'ja-JP', name: '日本語' },\n",
             "  { id: 'ja-JP', name: '日本語' },\n  { id: 'hu-HU', name: 'Magyar' },\n",
         )
-    text = replace_once(text, "  lang: 'en-US',\n", "  lang: 'hu-HU',\n", count=2)
-    text = replace_once(text, "  mainMetadata: false,\n", "  mainMetadata: true,\n")
+    text = replace_all(text, "  lang: 'en-US',\n", "  lang: 'hu-HU',\n")
+    text = replace_all(text, "  mainMetadata: false,\n", "  mainMetadata: true,\n")
 
     path.write_text(text, encoding="utf-8")
     print(f"Kész: {path}")
