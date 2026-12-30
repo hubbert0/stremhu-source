@@ -20,6 +20,7 @@ from app.modules.torbox_seed.logic import (
     Alert,
     Plan,
 )
+from app.modules.torbox_seed.stuck import ALERT_STUCK
 
 # Mennyi ideig kell fennállnia a problémának, mielőtt értesítés megy róla.
 ALERT_DELAYS = {
@@ -28,6 +29,8 @@ ALERT_DELAYS = {
     ALERT_STALLED: datetime.timedelta(minutes=30),
     ALERT_SLOTS: datetime.timedelta(minutes=15),
     ALERT_HNR_UNAVAILABLE: datetime.timedelta(hours=1),
+    # A beragadt letöltésnél a próbák már kivárták az időt.
+    ALERT_STUCK: datetime.timedelta(0),
 }
 DEFAULT_DELAY = datetime.timedelta(minutes=15)
 

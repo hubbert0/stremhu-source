@@ -25,6 +25,7 @@ from app.modules.indexer_definitions.service import IndexerDefinitionsService
 from app.modules.torbox_play.nfo import NfoInfo, parse_nfo
 from app.modules.torbox_seed.client import TorboxApiError, TorboxClient
 from app.modules.torbox_seed.config import TorboxSeedSettings
+from app.modules.torbox_seed.storage import torrent_store_dir
 
 INDEXER_ID = "ncore"
 SEARCH_TTL = 10 * 60
@@ -215,7 +216,13 @@ class TorboxPlayService:
     def _torbox(self) -> TorboxClient:
         if not self._settings.api_key:
             raise TorboxPlayError("Nincs beállítva TorBox-kulcs (TORBOX_API_KEY).")
-        return TorboxClient(self._settings.api_key.strip(), transport=self._transport)
+        return TorboxClient(
+            self._settings.api_key.strip(),
+            transport=self._transport,
+            # Valódi TorBoxnál a feltöltött .torrent fájl másolata megmarad
+            # (a beragadt letöltés újrafelvételéhez); tesztben nem.
+            torrent_store=torrent_store_dir() if self._transport is None else None,
+        )
 
     # ------------------------------------------------------------ keresés
     async def search(self, query: str, kind: str) -> list[IndexerDefinitionSearchHit]:

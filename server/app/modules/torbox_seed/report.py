@@ -56,6 +56,7 @@ def build_status(
     now: datetime.datetime,
     dry_run: bool,
     warnings: list[str],
+    rescues: list[str] | None = None,
 ) -> dict[str, Any]:
     stop_reasons = {torrent.id: reason for torrent, reason in plan.stop}
 
@@ -103,6 +104,7 @@ def build_status(
         "free_after": plan.free_after,
         "rows": rows,
         "warnings": warnings,
+        "rescues": rescues or [],
     }
 
 
@@ -188,6 +190,13 @@ def format_status(
             f"További {hidden} torrent nem foglal helyet (kész / lejárt / seed vége). "
             "Mind: a parancs végére írd: --all"
         )
+
+    rescues = status.get("rescues") or []
+    if rescues:
+        lines.append("")
+        lines.append("Beragadt letöltések (legutóbbi ellenőrzés):")
+    for rescue in rescues:
+        lines.append(f"🔁 {rescue}")
 
     warnings = status.get("warnings") or []
     if warnings:

@@ -63,6 +63,10 @@ class TorboxTorrent:
     download_state: str
     created_at: datetime.datetime | None
     tracker: str = ""
+    # Letöltöttség 0–1 között, és a kapcsolódott seederek / letöltőtársak.
+    progress: float = 0.0
+    seeds: int = 0
+    peers: int = 0
 
 
 @dataclass(frozen=True)
@@ -175,7 +179,17 @@ def parse_torbox_torrent(item: dict[str, Any]) -> TorboxTorrent:
         download_state=str(item.get("download_state") or ""),
         created_at=parse_datetime(item.get("created_at")),
         tracker=_tracker_text(item),
+        progress=_number(item.get("progress"), float),
+        seeds=_number(item.get("seeds"), int),
+        peers=_number(item.get("peers"), int),
     )
+
+
+def _number(value: Any, kind: type[int] | type[float]) -> Any:
+    try:
+        return kind(value or 0)
+    except (TypeError, ValueError):
+        return kind(0)
 
 
 def normalized_state(torrent: TorboxTorrent) -> str:

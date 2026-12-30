@@ -72,6 +72,11 @@ services:
       - TORBOX_MIN_SEED_HOURS=${TORBOX_MIN_SEED_HOURS:-24}
       - TORBOX_SEED_TRACKERS=${TORBOX_SEED_TRACKERS:-ncore}
       - TORBOX_EMERGENCY_STOP=${TORBOX_EMERGENCY_STOP:-true}
+      # Beragadt (0%-on álló) privát letöltés: újrabejelentés, majd törlés és
+      # újrafelvétel ugyanazzal a .torrent fájllal (percenként, próbaszám).
+      - TORBOX_STUCK_RESTART=${TORBOX_STUCK_RESTART:-true}
+      - TORBOX_STUCK_MINUTES=${TORBOX_STUCK_MINUTES:-15}
+      - TORBOX_STUCK_MAX_ATTEMPTS=${TORBOX_STUCK_MAX_ATTEMPTS:-3}
       - TORBOX_NTFY_TOPIC=${NTFY_TOPIC:-}
     volumes:
       - stremhu-data:/app/data

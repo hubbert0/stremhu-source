@@ -1,5 +1,7 @@
 import asyncio
 import datetime
+from dataclasses import replace
+from pathlib import Path
 
 from fastapi import HTTPException
 
@@ -18,6 +20,7 @@ from app.modules.torbox_seed.alerts import (
 from app.modules.torbox_seed.client import TorboxClient
 from app.modules.torbox_seed.config import TorboxSeedSettings, get_torbox_seed_settings
 from app.modules.torbox_seed.logic import (
+    Alert,
     HnrList,
     PlannerSettings,
     StateEntry,
@@ -31,12 +34,25 @@ from app.modules.torbox_seed.storage import (
     ALERTS_FILE_NAME,
     STATE_FILE_NAME,
     STATUS_FILE_NAME,
+    STUCK_FILE_NAME,
     load_alert_records,
     load_state,
+    load_stuck,
+    load_torrent_file,
+    prune_torrent_files,
     save_alert_records,
     save_state,
     save_status,
+    save_stuck,
+    save_torrent_file,
+    torrent_store_dir,
     utc_now,
+)
+from app.modules.torbox_seed.stuck import (
+    ACTION_REANNOUNCE,
+    StuckSettings,
+    after_action,
+    plan_stuck,
 )
 from app.modules.torrent_files.models import TorrentFileModel
 from app.modules.torrent_files.repository import TorrentFilesRepository
@@ -58,6 +74,9 @@ _ABSENT_TTL = datetime.timedelta(hours=24)
 _STOP_GRACE = datetime.timedelta(minutes=15)
 
 _RefMaps = tuple[dict[str, TrackerTorrentRef], dict[str, TrackerTorrentRef]]
+
+# A .torrent-tárból ennyi idő után törlődik, ami már nincs a TorBoxon.
+_TORRENT_STORE_MAX_AGE = datetime.timedelta(days=3)
 
 
 def _normalize_name(name: str) -> str:
@@ -235,6 +254,151 @@ def _match_refs(
             refs[torrent.hash] = ref
 
 
+def _stuck_path() -> Path:
+    return config.system_dir / STUCK_FILE_NAME
+
+
+def _stored_torrent_bytes(info_hash: str) -> bytes | None:
+    with isolated_db_session() as db:
+        torrent_file = TorrentFilesRepository(db).find_by_info_hash(info_hash)
+        return bytes(torrent_file.torrent_bytes) if torrent_file else None
+
+
+async def _torrent_bytes(
+    torrent: TorboxTorrent, ref: TrackerTorrentRef | None, store: Path
+) -> bytes | None:
+    """A torrent .torrent fájlja: a saját tárból, a StremHU adatbázisából, vagy
+    (ha tudjuk, melyik tracker melyik torrentje) újra letöltve a trackerről."""
+    data = load_torrent_file(store, torrent.hash)
+    if data:
+        return data
+    data = await asyncio.to_thread(_stored_torrent_bytes, torrent.hash)
+    if not data and ref is not None:
+        try:
+            definition = get_indexer_definitions_service().get_by_id(ref.indexer_id)
+            found = await definition.find_torrent_by_id(ref.torrent_id)
+            if found is not None:
+                data = await definition.download_torrent(found.download_url)
+        except Exception as error:
+            logger.warning(
+                "⚠️ TorBox: a .torrent fájlt nem sikerült letölteni (%s #%s): %s",
+                ref.indexer_id,
+                ref.torrent_id,
+                error,
+            )
+    if data:
+        save_torrent_file(store, torrent.hash, data)
+    return data or None
+
+
+async def _rescue_stuck(
+    client: TorboxClient,
+    torrents: list[TorboxTorrent],
+    refs: dict[str, TrackerTorrentRef],
+    settings: TorboxSeedSettings,
+    now: datetime.datetime,
+    dry_run: bool,
+) -> tuple[list[Alert], list[str]]:
+    """Beragadt (0%-on álló) privát letöltések újrabejelentése, majd törlése és
+    újrafelvétele. Visszaadja a figyelmeztetéseket és a jelentés sorait."""
+    if not settings.stuck_restart:
+        return [], []
+
+    path = _stuck_path()
+    store = torrent_store_dir()
+    max_attempts = settings.stuck_max_attempts
+    plan = plan_stuck(
+        torrents,
+        load_stuck(path),
+        now,
+        StuckSettings(
+            wait=datetime.timedelta(minutes=settings.stuck_minutes),
+            max_attempts=max_attempts,
+        ),
+    )
+    entries = dict(plan.entries)
+    messages: list[str] = []
+
+    def note(message: str) -> None:
+        messages.append(message)
+        logger.info("🔁 TorBox: %s", message)
+
+    # Korábban töröltük, de az újrafelvétel nem sikerült: most újra próbáljuk.
+    for info_hash, entry in plan.readd_missing.items():
+        data = load_torrent_file(store, info_hash)
+        if data is None:
+            entries.pop(info_hash, None)
+            note(f"Nem tudom újra felvenni (nincs meg a .torrent fájl): {entry.name}")
+            continue
+        if dry_run:
+            continue
+        try:
+            await client.create_torrent(
+                torrent_file=data, filename=f"{info_hash}.torrent"
+            )
+            entries[info_hash] = replace(entry, pending_readd=False)
+            note(f"Újra felvéve a TorBoxra: {entry.name}")
+        except Exception as error:
+            note(f"Az újrafelvétel most sem sikerült: {entry.name} ({error})")
+
+    for torrent, action in plan.actions:
+        entry = entries.get(torrent.hash)
+        attempt = (entry.attempts if entry is not None else 0) + 1
+        label = f"{torrent.name} ({attempt}/{max_attempts}. próba)"
+        if dry_run:
+            logger.info(
+                "🧪 TorBox (próbaüzem) – beragadt letöltés, ezt tenném (%s): %s",
+                action,
+                label,
+            )
+            continue
+
+        data = None
+        if action != ACTION_REANNOUNCE:
+            data = await _torrent_bytes(torrent, refs.get(torrent.hash), store)
+
+        if data is None:
+            # Első próba, vagy nincs meg a .torrent fájl: újrabejelentés.
+            try:
+                await client.reannounce(torrent.id)
+                note(f"0%-on állt, újra bejelentkeztettem a trackernél: {label}")
+            except Exception as error:
+                note(f"Az újrabejelentés nem sikerült: {label} ({error})")
+            entries[torrent.hash] = after_action(entry, torrent.name, now)
+            continue
+
+        try:
+            await client.delete_torrent(torrent.id)
+        except Exception as error:
+            note(f"A beragadt letöltést nem sikerült törölni: {label} ({error})")
+            entries[torrent.hash] = after_action(entry, torrent.name, now)
+            continue
+        try:
+            await client.create_torrent(
+                torrent_file=data, filename=f"{torrent.hash}.torrent"
+            )
+            entries[torrent.hash] = after_action(entry, torrent.name, now)
+            note(f"0%-on állt, töröltem és újra felvettem: {label}")
+        except Exception as error:
+            entries[torrent.hash] = after_action(
+                entry, torrent.name, now, pending_readd=True
+            )
+            note(
+                "Töröltem, de az újrafelvétel nem sikerült, a következő körben "
+                f"újra próbálom: {label} ({error})"
+            )
+
+    if not dry_run:
+        save_stuck(path, entries)
+    prune_torrent_files(
+        store,
+        {torrent.hash for torrent in torrents} | set(entries),
+        now,
+        _TORRENT_STORE_MAX_AGE,
+    )
+    return plan.alerts, messages
+
+
 def _planner_settings(settings: TorboxSeedSettings) -> PlannerSettings:
     return PlannerSettings(
         slot_limit=settings.slot_limit,
@@ -258,7 +422,7 @@ async def run_torbox_seed_cleanup() -> None:
 
     try:
         now = utc_now()
-        client = TorboxClient(settings.api_key)
+        client = TorboxClient(settings.api_key, torrent_store=torrent_store_dir())
         torrents = await client.list_torrents()
 
         hashes = {torrent.hash for torrent in torrents if torrent.hash}
@@ -345,6 +509,15 @@ async def run_torbox_seed_cleanup() -> None:
         # A vészleállításról csak akkor szólunk, ha tényleg megtörtént.
         alerts = notifiable_alerts(plan, stopped_now)
 
+        rescues: list[str] = []
+        try:
+            stuck_alerts, rescues = await _rescue_stuck(
+                client, torrents, refs, settings, now, dry_run
+            )
+            alerts += stuck_alerts
+        except Exception:
+            logger.exception("‼️ Hiba a beragadt TorBox-letöltések mentésekor.")
+
         records = load_alert_records(alerts_path)
         due, records = due_alerts(
             alerts,
@@ -375,6 +548,7 @@ async def run_torbox_seed_cleanup() -> None:
                 now,
                 dry_run,
                 [alert.message for alert in alerts] + warnings,
+                rescues,
             ),
         )
 

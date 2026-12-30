@@ -1,8 +1,11 @@
+from pathlib import Path
 from typing import Any
 
 import httpx
 
+from app.common.logger import logger
 from app.modules.torbox_seed.logic import TorboxTorrent, parse_torbox_torrent
+from app.modules.torbox_seed.storage import save_torrent_file
 
 TORBOX_API_URL = "https://api.torbox.app"
 
@@ -18,11 +21,15 @@ class TorboxClient:
         base_url: str = TORBOX_API_URL,
         timeout: float = 30.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        torrent_store: Path | None = None,
     ):
         self._api_key = api_key
         self._base_url = base_url
         self._timeout = timeout
         self._transport = transport
+        # Ha meg van adva, a feltöltött .torrent fájlok másolata ide kerül
+        # (a beragadt letöltések újrafelvételéhez).
+        self._torrent_store = torrent_store
 
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -84,6 +91,13 @@ class TorboxClient:
     async def resume_torrent(self, torrent_id: int) -> None:
         await self._control(torrent_id, "resume")
 
+    async def reannounce(self, torrent_id: int) -> None:
+        """Újra bejelentkezik a trackernél (új seederlistát kér)."""
+        await self._control(torrent_id, "reannounce")
+
+    async def delete_torrent(self, torrent_id: int) -> None:
+        await self._control(torrent_id, "delete")
+
     async def list_raw(self) -> list[dict[str, Any]]:
         """A torrentlista nyers formában (állapot, haladás, méret is)."""
         async with self._client() as client:
@@ -127,7 +141,26 @@ class TorboxClient:
             detail = str(response.json().get("detail") or "")
         except ValueError:
             detail = ""
-        return (data if isinstance(data, dict) else {}), detail
+        data = data if isinstance(data, dict) else {}
+        if torrent_file is not None and self._torrent_store is not None:
+            self._remember(torrent_file, str(data.get("hash") or ""))
+        return data, detail
+
+    def _remember(self, torrent_file: bytes, info_hash: str) -> None:
+        """Eltárolja a .torrent fájlt (hiba esetén csak naplóz)."""
+        if self._torrent_store is None:
+            return
+        try:
+            if not info_hash:
+                from app.common.torrent_info import parse_torrent_info
+
+                info_hash = parse_torrent_info(torrent_file).info_hash
+            save_torrent_file(self._torrent_store, info_hash, torrent_file)
+        except Exception as error:
+            logger.warning(
+                "⚠️ TorBox: a .torrent fájl másolatát nem sikerült elmenteni (%s).",
+                error,
+            )
 
     async def request_download(self, torrent_id: int, file_id: int) -> str:
         """Közvetlen (CDN) letöltési link egy kész torrent egy fájljához."""

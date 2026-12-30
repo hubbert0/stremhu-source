@@ -42,6 +42,14 @@ class TorboxSeedSettings(BaseSettings):
     # azonosítunk (a .torrent fájl letöltésével), hogy ne terheljük a trackert.
     hnr_resolve_limit: int = Field(default=10, ge=1)
 
+    # Beragadt letöltések mentése: ha egy privát (pl. nCore) torrent letöltése
+    # ennyi perce 0%-on áll, előbb újrabejelentjük a trackernél, utána töröljük
+    # és ugyanazzal a .torrent fájllal újra felvesszük a TorBoxra.
+    stuck_restart: bool = True
+    stuck_minutes: float = Field(default=15, ge=5)
+    # Legfeljebb ennyi próba torrentenként; utána értesítés megy.
+    stuck_max_attempts: int = Field(default=3, ge=1)
+
     # Értesítés a telefonra (ntfy). Üres témával nem küld értesítést.
     ntfy_topic: str | None = None
     ntfy_url: str = "https://ntfy.sh"
